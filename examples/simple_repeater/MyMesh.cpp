@@ -1035,6 +1035,9 @@ MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondCloc
   _prefs.freq = LORA_FREQ;
   _prefs.sf = LORA_SF;
   _prefs.bw = LORA_BW;
+#ifdef POWERSAVING_DEFAULT_ON
+  _prefs.powersaving_enabled = 1;  // build-flag opt-in; saved prefs still win on upgrade
+#endif
   _prefs.cr = LORA_CR;
   _prefs.tx_power_dbm = LORA_TX_POWER;
   _prefs.advert_interval = 1;        // default to 2 minutes for NEW installs
