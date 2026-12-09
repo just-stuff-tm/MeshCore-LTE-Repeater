@@ -11,6 +11,7 @@
 static const char* rxPowerSavingLevelTag(uint8_t level) {
   if (isRxPowerSavingRiskyWorkingMaxLevel(level)) return "(riskyWorkingMax)";
   if (isRxPowerSavingOverdriveLevel(level)) return "(overdrive)";
+  if (isRxPowerSavingLeanLevel(level)) return "(lean)";
   return "";
 }
 
@@ -80,11 +81,18 @@ bool RXPowerSavingCLI::set(const char* value, uint8_t sf, float bw,
     preamble = RX_POWERSAVING_PROFILE_PREAMBLE;
     level_requested = true;
     preamble_overridden = true;
+  } else if (strcmp(value, "lean") == 0) {
+    // Same catch as level 5, shorter RX window on P16. See docs/rxps-us-timing.md.
+    proposed.enabled = 1;
+    level = RX_POWERSAVING_LEAN_LEVEL;
+    preamble = RX_POWERSAVING_PROFILE_PREAMBLE;
+    level_requested = true;
+    preamble_overridden = true;
   } else {
     char input[128];
     if (strlen(value) >= sizeof(input)) {
       snprintf(reply, reply_size,
-               "ERROR: use off|on|conservative|balanced|max|overdrive|riskyWorkingMax|level <1-10>|<rx_us> <sleep_us>");
+               "ERROR: use off|on|conservative|balanced|max|overdrive|riskyWorkingMax|lean|level <1-11>|<rx_us> <sleep_us>");
       return false;
     }
     strcpy(input, value);
@@ -94,9 +102,9 @@ bool RXPowerSavingCLI::set(const char* value, uint8_t sf, float bw,
     uint32_t first = 0;
     uint32_t second = 0;
     if (count == 1 && parseRxPowerSavingUint32(parts[0], &first)) {
-      if (first < 1 || first > RX_POWERSAVING_RISKY_WORKING_MAX_LEVEL) {
-        snprintf(reply, reply_size, "ERROR: level range is 1-%u (or max|overdrive|riskyWorkingMax); preamble is 16 or 32",
-                 RX_POWERSAVING_RISKY_WORKING_MAX_LEVEL);
+      if (first < 1 || first > RX_POWERSAVING_LEAN_LEVEL) {
+        snprintf(reply, reply_size, "ERROR: level range is 1-%u (or max|overdrive|riskyWorkingMax|lean); preamble is 16 or 32",
+                 RX_POWERSAVING_LEAN_LEVEL);
         return false;
       }
       level = (uint8_t)first;
@@ -104,7 +112,7 @@ bool RXPowerSavingCLI::set(const char* value, uint8_t sf, float bw,
       proposed.enabled = 1;
     } else if (count >= 2 && strcmp(parts[1], "preamble") == 0 &&
                (strcmp(parts[0], "max") == 0 || strcmp(parts[0], "overdrive") == 0 ||
-                strcmp(parts[0], "riskyWorkingMax") == 0)) {
+                strcmp(parts[0], "riskyWorkingMax") == 0 || strcmp(parts[0], "lean") == 0)) {
       if (count != 3 || !parseRxPowerSavingUint32(parts[2], &first) ||
           (first != 16 && first != 32)) {
         snprintf(reply, reply_size, "ERROR: use %s preamble <16|32>", parts[0]);
@@ -112,6 +120,7 @@ bool RXPowerSavingCLI::set(const char* value, uint8_t sf, float bw,
       }
       level = strcmp(parts[0], "overdrive") == 0 ? RX_POWERSAVING_OVERDRIVE_LEVEL
             : strcmp(parts[0], "max") == 0       ? RX_POWERSAVING_MAX_LEVEL
+            : strcmp(parts[0], "lean") == 0      ? RX_POWERSAVING_LEAN_LEVEL
                                                  : RX_POWERSAVING_RISKY_WORKING_MAX_LEVEL;
       preamble = (uint8_t)first;
       level_requested = true;
@@ -119,9 +128,9 @@ bool RXPowerSavingCLI::set(const char* value, uint8_t sf, float bw,
       proposed.enabled = 1;
     } else if (count == 2 && strcmp(parts[0], "level") == 0 &&
                parseRxPowerSavingUint32(parts[1], &first)) {
-      if (first < 1 || first > RX_POWERSAVING_RISKY_WORKING_MAX_LEVEL) {
-        snprintf(reply, reply_size, "ERROR: level range is 1-%u (or max|overdrive|riskyWorkingMax); preamble is 16 or 32",
-                 RX_POWERSAVING_RISKY_WORKING_MAX_LEVEL);
+      if (first < 1 || first > RX_POWERSAVING_LEAN_LEVEL) {
+        snprintf(reply, reply_size, "ERROR: level range is 1-%u (or max|overdrive|riskyWorkingMax|lean); preamble is 16 or 32",
+                 RX_POWERSAVING_LEAN_LEVEL);
         return false;
       }
       level = (uint8_t)first;
@@ -131,10 +140,10 @@ bool RXPowerSavingCLI::set(const char* value, uint8_t sf, float bw,
                parseRxPowerSavingUint32(parts[1], &first) &&
                strcmp(parts[2], "preamble") == 0 &&
                parseRxPowerSavingUint32(parts[3], &second)) {
-      if (first < 1 || first > RX_POWERSAVING_RISKY_WORKING_MAX_LEVEL ||
+      if (first < 1 || first > RX_POWERSAVING_LEAN_LEVEL ||
           (second != 16 && second != 32)) {
-        snprintf(reply, reply_size, "ERROR: level range is 1-%u (or max|overdrive|riskyWorkingMax); preamble is 16 or 32",
-                 RX_POWERSAVING_RISKY_WORKING_MAX_LEVEL);
+        snprintf(reply, reply_size, "ERROR: level range is 1-%u (or max|overdrive|riskyWorkingMax|lean); preamble is 16 or 32",
+                 RX_POWERSAVING_LEAN_LEVEL);
         return false;
       }
       level = (uint8_t)first;
@@ -149,7 +158,7 @@ bool RXPowerSavingCLI::set(const char* value, uint8_t sf, float bw,
       proposed.enabled = 1;
     } else {
       snprintf(reply, reply_size,
-               "ERROR: use off|on|conservative|balanced|max|overdrive|riskyWorkingMax|level <1-10>|<rx_us> <sleep_us>");
+               "ERROR: use off|on|conservative|balanced|max|overdrive|riskyWorkingMax|lean|level <1-11>|<rx_us> <sleep_us>");
       return false;
     }
   }
@@ -170,7 +179,7 @@ bool RXPowerSavingCLI::set(const char* value, uint8_t sf, float bw,
     // Level and preamble were validated above, so the only way to get here is
     // that no sleep exists which both arms the hardware and still lets a
     // preamble of this length be caught - i.e. the symbol is too short for RXPS
-    // at this SF/BW. Saying "level range is 1-10" would send the user hunting
+    // at this SF/BW. Saying "level range is 1-11" would send the user hunting
     // for the wrong thing.
     if (control) {
       control->setRxPowerSaving(false, proposed.rx_us, proposed.sleep_us);
@@ -230,7 +239,9 @@ void RXPowerSavingCLI::get(const RxPowerSavingConfig* config,
   char margin[24];
   margin[0] = 0;
   if (status.last_error == 0 && isValidRxPowerSavingPeriod(config->sleep_us) &&
-      config->level >= 1 && config->level <= RX_POWERSAVING_GUARDED_LEVELS &&
+      config->level >= 1 &&
+      (config->level <= RX_POWERSAVING_GUARDED_LEVELS ||
+       isRxPowerSavingLeanLevel(config->level)) &&
       sf >= 5 && sf <= 12 && isfinite(bw) && bw > 0.0f) {
     const uint8_t preamble = config->preamble ? config->preamble : rxPowerSavingPreambleForSF(sf);
     const float symbol_us = (1000.0f * (float)(1UL << sf)) / bw;

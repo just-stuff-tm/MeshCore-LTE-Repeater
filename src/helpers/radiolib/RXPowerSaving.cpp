@@ -60,12 +60,16 @@ bool calcRxPowerSavingLevel(uint8_t level, uint8_t sf, float bw, uint8_t preambl
                             uint32_t* rx_us, uint32_t* sleep_us,
                             float capture_cost_symbols, uint32_t transition_us) {
   if (rx_us == nullptr || sleep_us == nullptr || level < 1 ||
-      level > RX_POWERSAVING_RISKY_WORKING_MAX_LEVEL || sf < 5 || sf > 12 ||
+      level > RX_POWERSAVING_LEAN_LEVEL || sf < 5 || sf > 12 ||
       !isfinite(bw) || bw <= 0.0f || !isfinite(capture_cost_symbols) ||
       capture_cost_symbols <= 0 || capture_cost_symbols >= preamble || transition_us >= RX_POWERSAVING_MAX_PERIOD_US || (preamble != 16 && preamble != 32)) {
     return false;
   }
-  const bool unguarded = isRxPowerSavingUnguardedLevel(level);
+  // Lean on P32 is identical to level 5. On P16 it keeps level 5's sleep
+  // (catch 11 + pad) and replaces the 2R+S RX window with the latch formula.
+  const uint8_t geometry_level = isRxPowerSavingLeanLevel(level) ? 5 : level;
+  const bool unguarded = isRxPowerSavingUnguardedLevel(geometry_level);
+  const bool lean16 = isRxPowerSavingLeanLevel(level) && preamble == 16;
 
   const float symbol_us = (1000.0f * (float)(1UL << sf)) / bw;
   if (!isfinite(symbol_us) || symbol_us * 64.0f > (float)(UINT32_MAX / 8)) return false;
@@ -83,7 +87,7 @@ bool calcRxPowerSavingLevel(uint8_t level, uint8_t sf, float bw, uint8_t preambl
     // measured: overdrive is the top of the profile, and `riskyWorkingMax` is
     // the point past it where delivery started to fall.
     float amount = 1.0f;
-    if (isRxPowerSavingRiskyWorkingMaxLevel(level)) {
+    if (isRxPowerSavingRiskyWorkingMaxLevel(geometry_level)) {
       const float virtual_level = preamble == 16 ? RX_POWERSAVING_RISKY_WORKING_MAX_VIRTUAL_P16
                                                  : RX_POWERSAVING_RISKY_WORKING_MAX_VIRTUAL_P32;
       amount = (virtual_level - 1.0f) / 9.0f;
@@ -96,7 +100,7 @@ bool calcRxPowerSavingLevel(uint8_t level, uint8_t sf, float bw, uint8_t preambl
     // Guarded levels state their catch directly, so the sleep is just what is
     // left of the preamble - no capture cost involved. The pad makes the node
     // catch a fifth of a symbol more than promised.
-    const float catch_symbols = rxPowerSavingLevelCatch(level, preamble);
+    const float catch_symbols = rxPowerSavingLevelCatch(geometry_level, preamble);
     // A level that undertakes to catch less than this radio needs to latch is
     // not usable: say so rather than return a geometry that cannot work.
     if (catch_symbols < capture_cost_symbols) return false;
@@ -142,6 +146,15 @@ bool calcRxPowerSavingLevel(uint8_t level, uint8_t sf, float bw, uint8_t preambl
 
   if (unguarded) {
     *rx_us = ceilRxPowerSavingValue(rx_symbols * symbol_us);
+  } else if (lean16) {
+    // sleep_symbols is the level-5 sleep including transition, in symbols.
+    const float sleep_symbols_incl =
+        (float)*sleep_us / symbol_us;
+    const float lean_rx_symbols =
+        (float)preamble - RX_POWERSAVING_LATCH_SYMBOLS - sleep_symbols_incl;
+    // 2-symbol margin on top of capture cost; refuse rather than undersize.
+    if (lean_rx_symbols < capture_cost_symbols + 2.0f) return false;
+    *rx_us = ceilRxPowerSavingValue(lean_rx_symbols * symbol_us);
   } else {
     const float min_rx_us = (need_us - programmed_sleep_us) / 2.0f;
     *rx_us = ceilRxPowerSavingValue(min_rx_us > 0.0f ? min_rx_us : symbol_us);
@@ -159,7 +172,7 @@ void ensureRxPowerSavingDefaults(uint32_t* rx_us, uint32_t* sleep_us) {
 bool recalcRxPowerSavingFromLevel(uint8_t level, uint8_t sf, float bw, uint8_t preamble,
                                   uint32_t* rx_us, uint32_t* sleep_us,
                                   float capture_cost_symbols, uint32_t transition_us) {
-  if (level < 1 || level > RX_POWERSAVING_RISKY_WORKING_MAX_LEVEL) return false;
+  if (level < 1 || level > RX_POWERSAVING_LEAN_LEVEL) return false;
   if (preamble == 0) preamble = rxPowerSavingPreambleForSF(sf);
 
   uint32_t calculated_rx_us = 0;
@@ -181,7 +194,7 @@ bool normalizeRxPowerSavingConfig(RxPowerSavingConfig* config, uint8_t sf, float
   if (config == nullptr || sf < 5 || sf > 12 || !isfinite(bw) || bw <= 0) return false;
   RxPowerSavingConfig proposed = *config;
   proposed.enabled = proposed.enabled ? 1 : 0;
-  if (proposed.level > RX_POWERSAVING_RISKY_WORKING_MAX_LEVEL) {
+  if (proposed.level > RX_POWERSAVING_LEAN_LEVEL) {
     proposed.level = RX_POWERSAVING_BALANCED_LEVEL;
   }
   if (proposed.preamble != 0 && proposed.preamble != 16 && proposed.preamble != 32) {

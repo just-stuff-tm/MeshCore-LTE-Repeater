@@ -57,8 +57,15 @@ static constexpr float RX_POWERSAVING_MARGIN_PAD_SYMBOLS = 0.2f;
 // working edge and drops ~2% of packets by design.
 static constexpr uint8_t RX_POWERSAVING_OVERDRIVE_LEVEL = 9;
 static constexpr uint8_t RX_POWERSAVING_RISKY_WORKING_MAX_LEVEL = 10;
+static constexpr uint8_t RX_POWERSAVING_LEAN_LEVEL = 11;
 static constexpr float RX_POWERSAVING_RISKY_WORKING_MAX_VIRTUAL_P32 = 11.0f;
 static constexpr float RX_POWERSAVING_RISKY_WORKING_MAX_VIRTUAL_P16 = 10.25f;
+
+// Level 11 (`lean`): same catch/sleep as level 5, shorter RX window on the
+// 16-symbol profile. Relies on the measured SX1262 R%64 reload instead of
+// the datasheet 2R+S timer guard for P16 headers (every level already does
+// that for P32 senders). With preamble 32 it is identical to level 5.
+// CLI: `set radio.rxps lean` or `set radio.rxps level 11`.
 
 // Top of the guarded scale: catches the ladder floor of 8 symbols (8.2 with
 // the pad), the cheapest setting that still meets the datasheet condition and
@@ -83,6 +90,11 @@ static constexpr uint8_t RX_POWERSAVING_MAX_CONSEC_ARM_FAILURES = 3;
 // 6.89, for both profiles, where SX1262 is clean down to 6.
 static constexpr float RX_POWERSAVING_CAPTURE_COST_SYMBOLS = 6.0f;
 static constexpr float RX_POWERSAVING_CAPTURE_COST_SYMBOLS_LR11X0 = 8.0f;
+
+// Preamble symbols the SX1262 needs before an RX window closes to latch,
+// from the PS18 capture-cost model "~2 to latch + ~2 startup". Used by
+// level 11 (lean) to size the RX window: preamble - latch - sleep.
+static constexpr float RX_POWERSAVING_LATCH_SYMBOLS = 2.0f;
 
 // TCXO startup delay handed to SetDIO3AsTCXOCtrl (SX126x DS 13.3.6) /
 // SetTcxoMode (LR11x0 UM 6.3.2). RadioLib defaults it to 5000 us and nothing
@@ -233,10 +245,16 @@ inline bool isRxPowerSavingRiskyWorkingMaxLevel(uint8_t level) {
   return level == RX_POWERSAVING_RISKY_WORKING_MAX_LEVEL;
 }
 
-// Both levels past the guarded scale run outside the datasheet's timer
-// condition. Worth surfacing wherever a level is reported.
+inline bool isRxPowerSavingLeanLevel(uint8_t level) {
+  return level == RX_POWERSAVING_LEAN_LEVEL;
+}
+
+// Overdrive and riskyWorkingMax run outside the datasheet's timer condition
+// and (for risky) the catch rule. Lean (11) also skips the 2R+S window on
+// P16 but keeps the catch rule, so it is not unguarded.
 inline bool isRxPowerSavingUnguardedLevel(uint8_t level) {
-  return level >= RX_POWERSAVING_OVERDRIVE_LEVEL;
+  return level >= RX_POWERSAVING_OVERDRIVE_LEVEL &&
+         level <= RX_POWERSAVING_RISKY_WORKING_MAX_LEVEL;
 }
 
 bool isValidRxPowerSavingPeriod(uint32_t us);

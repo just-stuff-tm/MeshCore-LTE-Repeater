@@ -6,10 +6,11 @@ Port of EasySkyMesh PowerSaving18 receive duty cycle (`radio.rxps`) onto
 default were brought over. Other radios stay in continuous RX
 (`supportsRxPowerSaving()` defaults to false).
 
-Repeater default is **not** PS18's: `enabled=1`, `level=5`, `preamble=16`
-(PS18 used level 6). US preset is SF7/BW62.5. Stock senders through 1.15 use a
-16-symbol preamble. Level 5 catches 11 symbols, more than 2 above the SX1262's
-8-symbol datasheet capture. See `examples/simple_repeater/MyMesh.cpp`.
+Repeater default is **not** PS18's: `enabled=1`, `level=11` (lean), `preamble=16`
+(PS18 used level 6; this tree previously used level 5). US preset is SF7/BW62.5.
+Stock senders through 1.15 use a 16-symbol preamble. Lean keeps level 5's catch
+(11 symbols) and shortens the RX window; see `docs/rxps-us-timing.md` and
+`examples/simple_repeater/MyMesh.cpp`. Fallback: `set radio.rxps level 5`.
 
 ## Conflicts with stock 1.19, and how they were resolved
 
@@ -99,7 +100,7 @@ Repeater default is **not** PS18's: `enabled=1`, `level=5`, `preamble=16`
    the constructor defaults. The legacy `/com_prefs` binary loader was not
    extended (PS18 did not extend it either); an upgrade from that file also
    keeps the constructor defaults.
-   The repeater constructor sets `enabled=1`, `level=5`, `preamble=16`
+   The repeater constructor sets `enabled=1`, `level=11` (lean), `preamble=16`
    before `loadPrefs`, so an upgrade whose file has no `rxps_*` keys gets
    that default. A file that already has the keys wins.
    Room server and sensor share this `NodePrefs`. Their default stays off

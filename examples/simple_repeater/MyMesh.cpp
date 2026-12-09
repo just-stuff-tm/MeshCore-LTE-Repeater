@@ -1075,12 +1075,12 @@ MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondCloc
   _prefs.radio_fem_rxgain = 1;
   _prefs.radio_fem_txgain = 0;
 
-  // RXPS default differs from EasySkyMesh PS18 (that build used level 6).
-  // US preset is SF7/BW62.5, and stock senders through 1.15 use a 16-symbol
-  // preamble. Level 5 catches 11 symbols, more than 2 above the SX1262's
-  // 8-symbol datasheet capture. Saved prefs still win when the keys are present.
+  // RXPS default: level 11 (lean), preamble 16, enabled. Same catch as
+  // level 5 (11 symbols + 0.2 pad) with a shorter RX window; see
+  // docs/rxps-us-timing.md. Fallback: `set radio.rxps level 5`.
+  // Saved prefs still win when the keys are present.
   _prefs.rxps.enabled = 1;
-  _prefs.rxps.level = 5;
+  _prefs.rxps.level = RX_POWERSAVING_LEAN_LEVEL;
   _prefs.rxps.preamble = 16;
 
   pending_discover_tag = 0;
