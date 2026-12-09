@@ -2,6 +2,7 @@
 
 #include "CustomSX1262.h"
 #include "RadioLibWrappers.h"
+#include "SX1262RxPowerSaving.h"
 #include "SX126xReset.h"
 
 #ifndef USE_SX1262
@@ -10,9 +11,19 @@
 
 class CustomSX1262Wrapper : public RadioLibWrapper {
 public:
+  // Ask the radio rather than assume RadioLib's 5000 us default: startReceive-
+  // DutyCycle subtracts tcxoDelay + 1000 from the sleep and the register
+  // underflows below that, so the floor is a property of this board's TCXO. A
+  // board without one can duty cycle with a far shorter sleep. The 100 us on
+  // top clears the 15.625 us register tick that must remain.
+  uint32_t rxPowerSavingTransitionUs() const override {
+    return ((CustomSX1262 *)_radio)->getTcxoDelay() + 1000;
+  }
+
   CustomSX1262Wrapper(CustomSX1262& radio, mesh::MainBoard& board) : RadioLibWrapper(radio, board) { }
 
   void setParams(float freq, float bw, uint8_t sf, uint8_t cr) override {
+    prepareForRadioConfig();
     ((CustomSX1262 *)_radio)->setFrequency(freq);
     ((CustomSX1262 *)_radio)->setSpreadingFactor(sf);
     ((CustomSX1262 *)_radio)->setBandwidth(bw);
@@ -28,14 +39,20 @@ public:
     ((CustomSX1262 *)_radio)->getLoRaRxHeaderInfo(NULL, &crc);
     return crc;
   }
-  bool isReceivingPacket() override { 
+  bool isReceivingPacket() override {
+    // While duty-cycling, BUSY marks the sleep phase: probing IRQ flags over
+    // SPI there could wake the chip and break the cycle. Only skip the probe
+    // in that case - outside RXPS this must stay a real channel check, since
+    // Dispatcher::checkSend() relies on it to avoid transmitting over others.
+    if (_rx_ps_armed && ((CustomSX1262 *)_radio)->isChipBusy()) return false;
     return ((CustomSX1262 *)_radio)->isReceiving();
+  }
+  bool isChipBusy() override {
+    return ((CustomSX1262 *)_radio)->isChipBusy();
   }
   float getCurrentRSSI() override {
     return ((CustomSX1262 *)_radio)->getRSSI(false);
   }
-  float getLastRSSI() const override { return ((CustomSX1262 *)_radio)->getRSSI(); }
-  float getLastSNR() const override { return ((CustomSX1262 *)_radio)->getSNR(); }
 
   float packetScore(float snr, int packet_len) override {
     int sf = ((CustomSX1262 *)_radio)->spreadingFactor;
@@ -43,11 +60,37 @@ public:
   }
   uint8_t getSpreadingFactor() const override { return ((CustomSX1262 *)_radio)->spreadingFactor; }
   virtual void powerOff() override {
+    if (_rx_ps_armed) stopReceiveDutyCycle();
     ((CustomSX1262 *)_radio)->sleep(false);
   }
 
+  bool supportsRxPowerSaving() const override { return true; }
+
+protected:
+  int16_t armDutyCycle(RadioLibIrqFlags_t irq_flags, RadioLibIrqFlags_t irq_mask,
+                       uint32_t* eff_rx_us, uint32_t* eff_sleep_us) override {
+    auto* radio = static_cast<CustomSX1262*>(_radio);
+    const uint32_t transition_us = rxPowerSavingTransitionUs();
+    // Less than one 15.625 us tick of programmed sleep.
+    if (_rx_ps_sleep_us < transition_us + 16) return RADIOLIB_ERR_INVALID_SLEEP_PERIOD;
+    if (!adjustSX1262RxPowerSavingPeriod(_rx_ps_rx_us, _rx_ps_sleep_us,
+          radio->spreadingFactor, radio->bandwidthKhz, transition_us, eff_rx_us)) {
+      return RADIOLIB_ERR_INVALID_RX_PERIOD;
+    }
+    *eff_sleep_us = _rx_ps_sleep_us;
+    return radio->startReceiveDutyCycle(*eff_rx_us, *eff_sleep_us, irq_flags, irq_mask);
+  }
+
+  int16_t stopDutyCycleHardware() override {
+    int16_t standby_err = _radio->standby();
+    int16_t rtc_err = ((CustomSX1262 *)_radio)->stopRTC();
+    return standby_err != RADIOLIB_ERR_NONE ? standby_err : rtc_err;
+  }
+
+public:
   bool supportsRxBoostedGain() const override { return true; }
   bool setRxBoostedGainMode(bool en) override {
+    prepareForRadioConfig();
     return ((CustomSX1262 *)_radio)->setRxBoostedGainMode(en) == RADIOLIB_ERR_NONE;
   }
   bool getRxBoostedGainMode() const override {

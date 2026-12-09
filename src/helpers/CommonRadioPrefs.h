@@ -1,8 +1,13 @@
 #pragma once
 #include "ConfigSerializer.h"
 #include "KeyValueStore.h"
+#include "radiolib/RXPowerSaving.h"
 
 class CommonRadioPrefs : public ConfigSerializer, public KeyValueStore {
+  // SF/BW last handed to the radio. `radio.rxps` uses these so a level is
+  // computed against the live settings, not prefs that apply only after reboot.
+  uint8_t _active_sf = 0;
+  float _active_bw = 0;
 protected:
   CommonRadioPrefs() { }
 public:
@@ -56,6 +61,11 @@ public:
 
   virtual uint8_t getFEMTxGain() const = 0;
   virtual void setFEMTxGain(uint8_t g) = 0;
+
+  // Null unless this role persists an RxPowerSavingConfig (repeater/room/sensor).
+  virtual RxPowerSavingConfig* getRxPowerSavingConfig() { return nullptr; }
+  bool applyRxPowerSaving(uint8_t sf, float bw);
+  bool isRxPowerSavingCalibrationActive() const;
 
   bool handleCommand(const char* command, uint32_t sender_timestamp, char* reply);
 

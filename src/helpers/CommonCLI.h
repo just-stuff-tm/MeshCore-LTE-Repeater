@@ -78,6 +78,9 @@ public:
   uint8_t loop_detect = 0;
   uint8_t cad_enabled = 0;      // hardware Channel Activity Detection before TX (boolean)
   uint8_t extra_sf[4];
+  // Appended after the stock 1.19 fields. ConfigSerializer matches by name, so
+  // a shorter prefs.json that has no rxps_* keys keeps the constructor defaults.
+  RxPowerSavingConfig rxps;
 
 private:
   class RadioPrefs : public CommonRadioPrefs {
@@ -101,9 +104,16 @@ private:
       def("agc_int", _parent->agc_reset_interval);
       def("hash_mode", _parent->path_hash_mode);
       def("multi_ack", _parent->multi_acks);
+      // Appended so a stock 1.19 radio object (no rxps_* keys) still loads.
+      def("rxps_en", _parent->rxps.enabled);
+      def("rxps_rx_us", _parent->rxps.rx_us);
+      def("rxps_sleep_us", _parent->rxps.sleep_us);
+      def("rxps_level", _parent->rxps.level);
+      def("rxps_preamble", _parent->rxps.preamble);
     }
   public:
     RadioPrefs(NodePrefs* parent) : _parent(parent) { }
+    RxPowerSavingConfig* getRxPowerSavingConfig() override { return &_parent->rxps; }
     // CommonRadioPrefs interface
     float getFreq() const override { return _parent->freq; }
     void setFreq(float f) override { _parent->freq = f; markDirty(); }
@@ -265,6 +275,7 @@ protected:
 
 public:
   NodePrefs() : ConfigSerializer(), bridge(this), gps(this), radio(this), power(this), repeat(this), room(this), custom(&radio) {
+    rxps.enabled = 0;   // roles opt in; the repeater constructor turns RXPS on
     node_name[0] = 0;
     password[0] = 0;
     guest_password[0] = 0;
@@ -274,6 +285,7 @@ public:
   }
 
   CommonRadioPrefs* getRadioPrefs() { return &radio; }
+  const CommonRadioPrefs* getRadioPrefs() const { return &radio; }
   CommonGpsPrefs* getGpsPrefs() { return &gps; }
   KeyValueStore* getCustom() { return &custom; }
 

@@ -1075,6 +1075,14 @@ MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondCloc
   _prefs.radio_fem_rxgain = 1;
   _prefs.radio_fem_txgain = 0;
 
+  // RXPS default differs from EasySkyMesh PS18 (that build used level 6).
+  // US preset is SF7/BW62.5, and stock senders through 1.15 use a 16-symbol
+  // preamble. Level 5 catches 11 symbols, more than 2 above the SX1262's
+  // 8-symbol datasheet capture. Saved prefs still win when the keys are present.
+  _prefs.rxps.enabled = 1;
+  _prefs.rxps.level = 5;
+  _prefs.rxps.preamble = 16;
+
   pending_discover_tag = 0;
   pending_discover_until = 0;
 
@@ -1117,6 +1125,7 @@ void MyMesh::begin(FILESYSTEM *fs) {
 #endif
 
   radio_driver.setParams(_prefs.freq, _prefs.bw, _prefs.sf, _prefs.cr);
+  _prefs.getRadioPrefs()->applyRxPowerSaving(_prefs.sf, _prefs.bw);
   radio_driver.setTxPower(_prefs.tx_power_dbm);
 
   radio_driver.setRxBoostedGainMode(_prefs.rx_boosted_gain);
@@ -1449,12 +1458,14 @@ void MyMesh::loop() {
   if (set_radio_at && millisHasNowPassed(set_radio_at)) { // apply pending (temporary) radio params
     set_radio_at = 0;                                     // clear timer
     radio_driver.setParams(pending_freq, pending_bw, pending_sf, pending_cr);
+    _prefs.getRadioPrefs()->applyRxPowerSaving(pending_sf, pending_bw);
     MESH_DEBUG_PRINTLN("Temp radio params");
   }
 
   if (revert_radio_at && millisHasNowPassed(revert_radio_at)) { // revert radio params to orig
     revert_radio_at = 0;                                        // clear timer
     radio_driver.setParams(_prefs.freq, _prefs.bw, _prefs.sf, _prefs.cr);
+    _prefs.getRadioPrefs()->applyRxPowerSaving(_prefs.sf, _prefs.bw);
     MESH_DEBUG_PRINTLN("Radio params restored");
   }
 
@@ -1518,5 +1529,8 @@ bool MyMesh::hasPendingWork() const {
 #if defined(WITH_BRIDGE)
   if (bridge.isRunning()) return true;  // bridge needs WiFi radio, can't sleep
 #endif
-  return _mgr->getOutboundTotal() > 0;
+  // Don't sleep mid-transmit, or during an RXPS noise-floor calibration
+  // (that window is continuous RX; sleeping the MCU would abort it).
+  return _mgr->getOutboundTotal() > 0 || isTransmitting()
+      || _prefs.getRadioPrefs()->isRxPowerSavingCalibrationActive();
 }

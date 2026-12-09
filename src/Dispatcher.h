@@ -174,6 +174,10 @@ protected:
   virtual unsigned long getDutyCycleWindowMs() const { return 3600000; }
 
 public:
+  // True while a packet is on the air. Repeater sleep uses this so an RXPS
+  // noise-floor window, or a transmit, is not cut off by MCU sleep.
+  bool isTransmitting() const { return outbound != nullptr; }
+
   void begin();
   void loop();
 
