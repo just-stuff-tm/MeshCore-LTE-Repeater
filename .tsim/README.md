@@ -1,24 +1,6 @@
-# MeshCore-TSim-Powersaving
+# MeshCore-LTE-Repeater: release automation
 
-EasySkyMesh power-saving MeshCore with a small T-SIM delta on top. Upstream power saving is used as is (not re-ported).
-
-## What this repo adds (branch `tsim`)
-- **serial.ondemand** (`src/helpers/SerialWake.*`, hooks in `ESP32Board.h` and `CommonCLI.cpp`): UART0 RX wakes the ESP32 from power-saving light sleep and keeps it awake 15 s after the last byte, so the serial CLI works while power saving is on. `set serial.ondemand on|off` (default on, stored in NVS), `get serial.ondemand`. The byte that wakes the board is lost: send CR/LF, wait ~100 ms, then the command.
-- **Screenless Heltec V3 envs** (`variants/heltec_v3_headless`): `Heltec_v3_repeater_headless`, `Heltec_v3_room_server_headless`, `Heltec_v3_companion_radio_usb_headless`, `Heltec_v3_companion_radio_ble_headless`. No display; the OLED is held in reset from boot.
-- **isReadBusy()** for the Ethernet (CH390/RAK13800) and RP2040 BLE serial interfaces, and a guard for meshsolar's `NONE` macro.
-- **`tsim wake`** (CLI, serial or remote admin; ESP32 with the console on UART0). See below.
-
-## `tsim wake [status|modem_reset|<word>]`
-Wake-then-command, for a LilyGO T-SIM wired Heltec TX43 → 1N5817 → T-SIM GPIO6 (100 nF to GND, internal pull-up, ext1 any-low wake). CLI over serial or remote admin; ESP32 with the console on UART0 (Heltec V3). Works with serial.ondemand on or off.
-1. Flushes the console and inverts UART0 TX inside the UART (`uart_set_line_inverse`) 3 × 20 ms, 100 ms apart. GPIO43 never leaves the UART, so the console keeps working.
-2. Replies at once: `OK - tsim wake STATUS seq 4711: woke, sending; result in ~8 s (tsim last)`.
-3. After 1 s (T-SIM boot) a small task sends `@TSIM <CMD> <seq>\r\n` on the normal serial link (Heltec TX → T-SIM GPIO41, 115200), every 1.5 s, up to 5 times, until the T-SIM answers `@TSIM ACK <seq>` on the console (handled silently, no reply line). The board stays out of light sleep meanwhile.
-4. Prints `TSIM-WAKE: STATUS seq 4711: ACK after 1320 ms (1 sent)` or `... no ACK after 5 tries ...`; `tsim last` shows the same line (use it over remote admin).
-- CMD: bare `tsim wake` sends `WAKE`; `status` → `STATUS`, `modem_reset` → `MODEM_RESET`; any other `[A-Za-z0-9_]` word up to 15 chars is upper-cased and sent (the T-SIM's allowlist decides). seq starts random at boot and counts up.
-- Build-time knobs: `TSIM_WAKE_PULSES`, `TSIM_WAKE_LOW_MS`, `TSIM_WAKE_GAP_MS`, `TSIM_WAKE_BOOT_MS`, `TSIM_WAKE_RETRY_MS`, `TSIM_WAKE_TRIES`.
-- The repeater echoes serial input, so the T-SIM sees its own `@TSIM ACK` echoed back; it must ignore that.
-
-**Field note (Oct 2026):** the installed treenode wire shows 0 GPIO6 pulses, so this cannot wake that T-SIM until the wire is fixed on site. The frame firmware is released as [T-SIM v1.7.7](https://github.com/just-stuff-tm/tsim-remote-updater/releases/tag/v1.7.7). Through v1.7.6 a GPIO6 wake is treated as a Heltec reboot and `@TSIM` frames are ignored.
+EasySkyMesh power-saving MeshCore with a small delta on top (branch `tsim`). Upstream power saving is used as is (not re-ported). This file covers the sync and release workflow. What the delta adds, and the T-SIM specifics (serial on demand, headless Heltec V3 envs, wiring, `tsim wake`), are in the [T-SIM section](../docs/tsim/README.md); releases and files are in the [firmware section](../docs/firmware/README.md).
 
 ## Release automation
 `.github/workflows/easyskymesh-sync.yml`, on demand (Actions → Run workflow; inputs: release, force, publish, envs regex). The daily schedule (11:23 UTC) is commented out until publishing is approved. A manual run leaves a DRAFT unless `publish` is ticked; scheduled runs publish.
