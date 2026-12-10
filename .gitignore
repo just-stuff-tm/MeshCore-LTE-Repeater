@@ -17,3 +17,11 @@ compile_commands.json
 .venv/
 venv/
 platformio.local.ini
+
+# Web flasher preview output and local tooling. firmware/ is staged by
+# tools/web-flasher/preview.sh and must not be committed.
+flasher/firmware/
+flasher/.wrangler/
+node_modules/
+__pycache__/
+*.pyc

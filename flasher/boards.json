@@ -1,0 +1,26 @@
+{
+  "boards": [
+    {
+      "id": "rak4631-rak5860-lte",
+      "name": "RAK4631 + RAK5860 (BG77 LTE)",
+      "method": "nrf52-dfu",
+      "roles": [
+        {"role": "dfu-zip", "glob": "RAK4631_repeater_lte_*.zip", "required": true},
+        {"role": "uf2", "glob": "*.uf2", "required": true},
+        {"role": "ota-bin", "glob": "*.bin", "required": true},
+        {"role": "ota-manifest", "glob": "*.manifest.txt", "required": false}
+      ]
+    },
+    {
+      "id": "tsim7672g",
+      "name": "LilyGO T-SIM7670G / T-SIM7672G (ESP32-S3)",
+      "method": "esptool",
+      "roles": [
+        {"role": "bootloader", "glob": "*bootloader.bin", "offset": "0x0", "required": true},
+        {"role": "partitions", "glob": "*partitions.bin", "offset": "0x8000", "required": true},
+        {"role": "boot_app0", "glob": "*boot_app0.bin", "offset": "0xe000", "required": true},
+        {"role": "app", "glob": "*firmware.bin", "offset": "0x10000", "required": true}
+      ]
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+# Cloudflare Pages attaches every matching rule, and a repeated header is joined
+# with a comma. Cache-Control is therefore set by exactly one pattern per URL.
+# Release blobs live at /firmware/<board>/<version>-<build>/<file> (three
+# segments). /firmware/*/*/* does not match /firmware/index.json. The index
+# rule still detaches Cache-Control so a broader rule added later cannot leave
+# it immutable: detach only removes headers already attached, so this rule
+# stays below the blob rule.
+#
+# CORS is intentionally omitted. The browser loads these files same-origin.
+# The repeaters that fetch OTA manifests are not browsers and do not send an
+# Origin header, so Access-Control-Allow-Origin would not help them.
+
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  Permissions-Policy: serial=(self), usb=(self), camera=(), microphone=(), geolocation=()
+
+/firmware/*/*/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/firmware/index.json
+  ! Cache-Control
+  Cache-Control: no-cache
+
+/ota/*
+  Cache-Control: no-cache
+
+/vendor/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/vendor/*/*
+  Cache-Control: public, max-age=31536000, immutable

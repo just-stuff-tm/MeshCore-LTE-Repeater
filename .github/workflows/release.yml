@@ -1,0 +1,405 @@
+# DRAFT — do not enable this workflow until every item below is true.
+#
+# What must be true before enabling
+# - The rak-lte-1.19 branch is merged into the branch this workflow runs on.
+#   Env RAK_4631_repeater_lte is not in the tsim tree this file was written
+#   against. tools/rak-lte/make-ota-manifest.py, tools/rak-lte/ota-keygen.py,
+#   and tools/rak-lte/ota_ed25519.py arrive with that branch. The RAK build
+#   and the signing step fail until then. This file does not vendor them.
+# - Repo variables are set (names only; no values live in this file):
+#     FLASHER_SITE       hostname of the flasher. No scheme, no path, no port.
+#                        The workflow builds https://$FLASHER_SITE/... itself.
+#     PAGES_PROJECT      Cloudflare Pages project name.
+#     PAGES_DEPLOY       the string true. Anything else skips the Pages deploy.
+#     OTA_PUBKEY         64 hex ed25519 public key matching OTA_SIGNING_KEY.
+#     TSIM_RELEASE_TAG   tag in just-stuff-tm/tsim-remote-updater whose assets
+#                        are bootloader.bin, partitions.bin, boot_app0.bin,
+#                        and firmware.bin.
+# - Repo secrets are set (names only):
+#     OTA_SIGNING_KEY        64 hex ed25519 seed. Real tag runs only.
+#     CLOUDFLARE_API_TOKEN   Pages deploy token, scoped to PAGES_PROJECT.
+#     CLOUDFLARE_ACCOUNT_ID  passed only into cloudflare/wrangler-action.
+# - A tag push (lte-v*, for example lte-v1.19.0-1) is a real run: sign with
+#   OTA_SIGNING_KEY, upload the site artifact, create a GitHub draft release,
+#   then deploy only when PAGES_DEPLOY == 'true'.
+# - workflow_dispatch dry_run defaults to true. A dry run signs with a
+#   throwaway key from tools/rak-lte/ota-keygen.py, still builds the site
+#   artifact so it can be inspected, and never creates a release or deploys.
+#   Dispatch with dry_run false uses the real seed but still does not deploy
+#   and does not create a release: deploy and gh release create run only on
+#   a tag push.
+#
+# Mapping
+#   secret  OTA_SIGNING_KEY      -> temp seed file, make-ota-manifest.py --key
+#   variable OTA_PUBKEY          -> --verify and make-firmware-index.py --ota-pubkey
+#   variable FLASHER_SITE        -> https host of the signed bin URL and of the
+#                                   previous index.json
+#   variable PAGES_PROJECT       -> wrangler pages deploy --project-name
+#   variable PAGES_DEPLOY        -> gate, compared to the string true
+#   secrets CLOUDFLARE_API_TOKEN
+#           CLOUDFLARE_ACCOUNT_ID -> wrangler-action inputs, nowhere else
+#   variable TSIM_RELEASE_TAG    -> gh release download
+#
+# dry_run signing: ota-keygen.py --out <prefix> writes <prefix>.key (mode 0600)
+# and <prefix>.pub and prints the public key. That key is not OTA_SIGNING_KEY.
+# The manifest signature covers the versioned https URL, so latest.manifest is
+# a byte copy of the versioned manifest and is not signed a second time.
+
+name: LTE web flasher release (DRAFT)
+
+on:
+  push:
+    tags:
+      - 'lte-v*'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Throwaway signing key; do not create a release or deploy'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lte-flasher-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Node tests
+        run: node --test "flasher/test/*.test.mjs"
+      - name: Firmware index unittest
+        run: python3 -m unittest discover -s tools/web-flasher -p 'test_*.py' -v
+      - name: DFU vectors match adafruit-nrfutil
+        run: |
+          set -euo pipefail
+          pip install adafruit-nrfutil
+          python3 tools/web-flasher/gen-dfu-vectors.py \
+            flasher/test/fixtures/dfu-synthetic.zip /tmp/dfu-vectors.json
+          diff -u flasher/test/fixtures/dfu-synthetic.json /tmp/dfu-vectors.json
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: rak
+          - id: tsim
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version and build id
+        id: ver
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" == refs/tags/lte-v* ]]; then
+            VERSION="${GITHUB_REF_NAME#lte-}"
+            CHANNEL=stable
+          else
+            VERSION="v0.0.0-${GITHUB_SHA:0:8}"
+            CHANNEL=beta
+          fi
+          BUILD=$(git rev-parse --short=8)
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "build=${BUILD}" >> "$GITHUB_OUTPUT"
+          echo "channel=${CHANNEL}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up PlatformIO
+        if: matrix.id == 'rak'
+        uses: ./.github/actions/setup-build-environment
+
+      - name: Build RAK4631 LTE repeater
+        if: matrix.id == 'rak'
+        env:
+          FIRMWARE_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          # Depends on the rak-lte-1.19 branch being merged. Env
+          # RAK_4631_repeater_lte is not in the tsim tree yet.
+          # build.sh runs `pio run -e RAK_4631_repeater_lte`, stamps
+          # FIRMWARE_VERSION, and for nRF52 runs bin/uf2conv/uf2conv.py
+          # and copies firmware.uf2 plus firmware.zip. It does not copy
+          # firmware.bin. The OTA image is .pio/build/$ENV/firmware.bin
+          # (vector table at offset 0) and is copied below.
+          # create-uf2.py is a PlatformIO target, not a CLI; uf2conv is
+          # the step build.sh actually runs.
+          sh build.sh build-firmware RAK_4631_repeater_lte
+          ENV=RAK_4631_repeater_lte
+          VER="${FIRMWARE_VERSION}"
+          BUILD="${{ steps.ver.outputs.build }}"
+          mkdir -p dist
+          cp ".pio/build/${ENV}/firmware.bin" \
+            "dist/RAK4631_repeater_lte_${VER}-${BUILD}.bin"
+          cp "out/${ENV}-${VER}.zip" \
+            "dist/RAK4631_repeater_lte_${VER}-${BUILD}.zip"
+          cp "out/${ENV}-${VER}.uf2" \
+            "dist/RAK4631_repeater_lte_${VER}-${BUILD}.uf2"
+          test -s "dist/RAK4631_repeater_lte_${VER}-${BUILD}.bin"
+          test -s "dist/RAK4631_repeater_lte_${VER}-${BUILD}.zip"
+          test -s "dist/RAK4631_repeater_lte_${VER}-${BUILD}.uf2"
+
+      - name: Download T-SIM updater images
+        if: matrix.id == 'tsim'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TSIM_RELEASE_TAG: ${{ vars.TSIM_RELEASE_TAG }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TSIM_RELEASE_TAG}" ]; then
+            echo "repo variable TSIM_RELEASE_TAG is empty" >&2
+            exit 1
+          fi
+          mkdir -p raw dist
+          gh release download "$TSIM_RELEASE_TAG" \
+            --repo just-stuff-tm/tsim-remote-updater \
+            --dir raw \
+            --pattern bootloader.bin \
+            --pattern partitions.bin \
+            --pattern boot_app0.bin \
+            --pattern firmware.bin \
+            --clobber
+          cp raw/bootloader.bin dist/tsim7672g-bootloader.bin
+          cp raw/partitions.bin dist/tsim7672g-partitions.bin
+          cp raw/boot_app0.bin dist/tsim7672g-boot_app0.bin
+          cp raw/firmware.bin dist/tsim7672g-firmware.bin
+          test -s dist/tsim7672g-bootloader.bin
+          test -s dist/tsim7672g-partitions.bin
+          test -s dist/tsim7672g-boot_app0.bin
+          test -s dist/tsim7672g-firmware.bin
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware-${{ matrix.id }}
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      # String "true" only for a dispatch that asked for a dry run.
+      # A tag push is never a dry run.
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true' }}
+      FLASHER_SITE: ${{ vars.FLASHER_SITE }}
+      OTA_PUBKEY: ${{ vars.OTA_PUBKEY }}
+      TSIM_RELEASE_TAG: ${{ vars.TSIM_RELEASE_TAG }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: firmware-*
+          path: artifacts
+          merge-multiple: true
+
+      - name: Sign the RAK manifest, build the site, validate
+        env:
+          OTA_SIGNING_KEY: ${{ secrets.OTA_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          # Never `set -x` in this step. The seed is masked and written to a
+          # 0600 file under RUNNER_TEMP. It is not printed and not passed as
+          # an argument (arguments show up in the process list).
+          set +x
+          umask 077
+
+          SITE="${FLASHER_SITE:-}"
+          case "$SITE" in
+            ""|*://*|*/*|*' '*|*'\'*)
+              echo "FLASHER_SITE must be a hostname with no scheme and no path" >&2
+              exit 1
+              ;;
+          esac
+
+          if [[ "${GITHUB_REF}" == refs/tags/lte-v* ]]; then
+            VERSION="${GITHUB_REF_NAME#lte-}"
+            CHANNEL=stable
+          else
+            VERSION="v0.0.0-${GITHUB_SHA:0:8}"
+            CHANNEL=beta
+          fi
+          BUILD=$(git rev-parse --short=8)
+          RELEASED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          BOARD=rak4631-rak5860-lte
+          BIN="artifacts/RAK4631_repeater_lte_${VERSION}-${BUILD}.bin"
+          if [ ! -s "$BIN" ]; then
+            echo "missing RAK firmware bin: $BIN" >&2
+            exit 1
+          fi
+          BIN_NAME=$(basename "$BIN")
+          URL="https://${SITE}/firmware/${BOARD}/${VERSION}-${BUILD}/${BIN_NAME}"
+
+          KEYDIR=$(mktemp -d "${RUNNER_TEMP}/ota.XXXXXX")
+          cleanup() {
+            if [ -d "$KEYDIR" ]; then
+              find "$KEYDIR" -type f -name '*.key' -exec shred -u {} + 2>/dev/null || true
+              rm -rf "$KEYDIR"
+            fi
+          }
+          trap cleanup EXIT
+
+          if [ "$DRY_RUN" = "true" ]; then
+            unset OTA_SIGNING_KEY
+            echo "dry_run: signing with a throwaway key from tools/rak-lte/ota-keygen.py"
+            echo "dry_run: OTA_SIGNING_KEY is not used"
+            python3 tools/rak-lte/ota-keygen.py --out "$KEYDIR/ephemeral" > "$KEYDIR/keygen.out"
+            PUB=$(sed -n '1p' "$KEYDIR/keygen.out")
+            KEY="$KEYDIR/ephemeral.key"
+          else
+            if [ -z "${OTA_SIGNING_KEY:-}" ]; then
+              echo "OTA_SIGNING_KEY is empty" >&2
+              exit 1
+            fi
+            if [ -z "${OTA_PUBKEY:-}" ]; then
+              echo "OTA_PUBKEY is empty" >&2
+              exit 1
+            fi
+            echo "::add-mask::${OTA_SIGNING_KEY}"
+            KEY="$KEYDIR/seed.key"
+            PUB="$OTA_PUBKEY"
+            KEY_PATH="$KEY" python3 -c 'import os,sys; seed=os.environ.get("OTA_SIGNING_KEY","").strip(); d=set("0123456789abcdefABCDEF"); sys.exit("OTA_SIGNING_KEY must be 64 hex characters") if (len(seed)!=64 or any(c not in d for c in seed)) else None; fd=os.open(os.environ["KEY_PATH"], os.O_WRONLY|os.O_CREAT|os.O_EXCL, 0o600); os.write(fd,(seed.lower()+"\n").encode()); os.close(fd)'
+          fi
+
+          MANIFEST="$KEYDIR/manifest.txt"
+          python3 tools/rak-lte/make-ota-manifest.py "$BIN" \
+            --version "$VERSION" \
+            --build "$BUILD" \
+            --url "$URL" \
+            --board RAK_4631_repeater_lte \
+            --key "$KEY" \
+            -o "$MANIFEST"
+          python3 tools/rak-lte/make-ota-manifest.py "$MANIFEST" --verify "$PUB"
+
+          mkdir -p "site/ota/${BOARD}"
+          cp "$MANIFEST" "site/ota/${BOARD}/${VERSION}-${BUILD}.manifest"
+          cp "$MANIFEST" "site/ota/${BOARD}/latest.manifest"
+          cmp -s "site/ota/${BOARD}/${VERSION}-${BUILD}.manifest" "site/ota/${BOARD}/latest.manifest"
+
+          mkdir -p "$RUNNER_TEMP/rak-assets" "$RUNNER_TEMP/tsim-assets"
+          cp artifacts/RAK4631_repeater_lte_* "$RUNNER_TEMP/rak-assets/"
+          cp "$MANIFEST" "$RUNNER_TEMP/rak-assets/RAK4631_repeater_lte_${VERSION}-${BUILD}.manifest.txt"
+          cp artifacts/tsim7672g-* "$RUNNER_TEMP/tsim-assets/"
+
+          # Previous published index. 404 starts a new index. Any other
+          # failure stops the job so a typo in FLASHER_SITE cannot drop
+          # every older version.
+          PREV_ARGS=()
+          PREV="$RUNNER_TEMP/index.prev.json"
+          HTTP=$(curl -sS -o "$PREV" -w '%{http_code}' "https://${SITE}/firmware/index.json" || echo "curl")
+          if [ "$HTTP" = "200" ]; then
+            PREV_ARGS=(--previous "$PREV")
+          elif [ "$HTTP" = "404" ]; then
+            echo "no published index yet"
+            rm -f "$PREV"
+          else
+            echo "fetching https://${SITE}/firmware/index.json failed (HTTP ${HTTP})" >&2
+            exit 1
+          fi
+
+          mkdir -p site/firmware
+          # A Pages deploy replaces the whole site: re-add every older version from the live site.
+          if [ "${#PREV_ARGS[@]}" -gt 0 ]; then
+            python3 tools/web-flasher/carry-previous.py --index "$PREV" --site-url "https://${SITE}" --out site
+          fi
+          NOTES_ARGS=()
+          if [[ "${GITHUB_REF}" == refs/tags/lte-v* ]]; then
+            NOTES_ARGS=(--notes-url "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${GITHUB_REF_NAME}")
+          fi
+          python3 tools/make-firmware-index.py \
+            --boards flasher/boards.json \
+            --board "$BOARD" \
+            --assets "$RUNNER_TEMP/rak-assets" \
+            --out site/firmware \
+            "${PREV_ARGS[@]}" \
+            --ota-pubkey "$PUB" \
+            --version "$VERSION" \
+            --build "$BUILD" \
+            --channel "$CHANNEL" \
+            --released "$RELEASED" \
+            "${NOTES_ARGS[@]}"
+
+          if [ -z "${TSIM_RELEASE_TAG:-}" ]; then
+            echo "repo variable TSIM_RELEASE_TAG is empty" >&2
+            exit 1
+          fi
+          python3 tools/make-firmware-index.py \
+            --boards flasher/boards.json \
+            --board tsim7672g \
+            --assets "$RUNNER_TEMP/tsim-assets" \
+            --out site/firmware \
+            --previous site/firmware/index.json \
+            --ota-pubkey "$PUB" \
+            --version "$TSIM_RELEASE_TAG" \
+            --build "$BUILD" \
+            --channel "$CHANNEL" \
+            --released "$RELEASED"
+
+          # Page files. Drop a staged firmware/ or wrangler cache if one was
+          # checked in by mistake, then the index written above stays.
+          mkdir -p "$RUNNER_TEMP/page"
+          tar -C flasher -cf - \
+            --exclude firmware \
+            --exclude .wrangler \
+            --exclude node_modules \
+            . | tar -C "$RUNNER_TEMP/page" -xf -
+          # site/ already holds ota/ and firmware/. Overlay the page beside them.
+          tar -C "$RUNNER_TEMP/page" -cf - . | tar -C site -xf -
+
+          node tools/web-flasher/validate-index.mjs site/firmware
+          echo "site ready (dry_run=${DRY_RUN})"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flasher-site
+          path: site/
+
+      - name: GitHub draft release
+        if: env.DRY_RUN != 'true' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/lte-v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          NOTES=$(mktemp)
+          {
+            echo "Draft web-flasher release ${GITHUB_REF_NAME}."
+            echo
+            echo "The signed OTA manifest and firmware index are in the flasher-site artifact."
+            echo "Cloudflare Pages deploys only when the repo variable PAGES_DEPLOY is true."
+          } > "$NOTES"
+          gh release create "$GITHUB_REF_NAME" \
+            --draft \
+            --title "$GITHUB_REF_NAME" \
+            --notes-file "$NOTES" \
+            artifacts/* \
+            site/firmware/index.json \
+            site/ota/rak4631-rak5860-lte/*.manifest
+          rm -f "$NOTES"
+
+      - name: Deploy to Cloudflare Pages
+        # Tag push only, and only when the repo variable is the string true.
+        # dry_run never reaches this: a tag push is not a dry run, and the
+        # condition also excludes workflow_dispatch.
+        if: env.DRY_RUN != 'true' && vars.PAGES_DEPLOY == 'true' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/lte-v')
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy site --project-name=${{ vars.PAGES_PROJECT }}

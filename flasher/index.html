@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MeshCore LTE Repeater Web Flasher</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="css/flasher.css">
+</head>
+<body>
+  <header class="site-header">
+    <p class="eyebrow">MeshCore LTE Repeater</p>
+    <h1>Web flasher</h1>
+    <p>USB recovery and first-time install. The page checks every file before it is written. Nothing here is an account, and the admin password is not saved.</p>
+  </header>
+  <main>
+    <section aria-labelledby="h-browser">
+      <h2 id="h-browser"><span class="step">1</span> Browser check</h2>
+      <div id="browser-status" role="status"></div>
+    </section>
+
+    <section aria-labelledby="h-board">
+      <h2 id="h-board"><span class="step">2</span> Board and version</h2>
+      <p id="index-error" class="error" role="alert"></p>
+      <div class="fields">
+        <label for="board">Board
+          <select id="board"></select>
+        </label>
+        <label for="version">Version
+          <select id="version"></select>
+        </label>
+      </div>
+      <dl id="version-meta"></dl>
+    </section>
+
+    <section aria-labelledby="h-verify">
+      <h2 id="h-verify"><span class="step">3</span> Download and verify</h2>
+      <p>Each file is downloaded from this site and checked against the size and SHA-256 in the firmware index. A mismatch stops the flasher.</p>
+      <div class="row">
+        <button type="button" id="btn-verify" disabled>Download + verify</button>
+        <button type="button" id="btn-cancel" class="secondary" disabled>Cancel</button>
+      </div>
+      <progress id="verify-progress" max="1" value="0" aria-label="Download progress"></progress>
+      <ul id="verify-files" class="hashes"></ul>
+      <p id="verify-result" role="status"></p>
+    </section>
+
+    <section aria-labelledby="h-flash">
+      <h2 id="h-flash"><span class="step">4</span> Flash</h2>
+      <div id="rak-panel" hidden>
+        <p id="rak-warning" class="warning"><strong>Warning.</strong> A power loss during an LTE (OTA) update leaves the board without an app until you re-flash over USB — this web flasher IS that USB recovery path; bootloader is never touched.</p>
+        <ol class="steps">
+          <li>Click Connect and flash, and choose the RAK4631 serial port.</li>
+          <li>The page opens the port at 1200 baud so the board reboots into the bootloader, then flashes at 115200.</li>
+          <li>If the browser loses the port, use Reconnect to the bootloader. The USB device changes identity in DFU mode.</li>
+        </ol>
+        <div class="row">
+          <button type="button" id="btn-flash" disabled>Connect and flash</button>
+        </div>
+        <p id="reconnect-help" hidden></p>
+        <div class="row">
+          <button type="button" id="btn-reconnect" class="secondary" hidden>Reconnect to the bootloader</button>
+        </div>
+        <div class="fallback">
+          <h3>Can't use Web Serial? Download UF2</h3>
+          <ol>
+            <li>Double-tap the reset button.</li>
+            <li>A USB drive named like RAK4631 or WISBLOCK appears.</li>
+            <li>Drag the .uf2 file onto that drive.</li>
+            <li>The board reboots by itself.</li>
+          </ol>
+          <p><a id="uf2-link" hidden>Download UF2</a></p>
+          <p id="uf2-hash"></p>
+        </div>
+      </div>
+      <div id="esp-panel" hidden>
+        <p>ESP32-S3 native USB: if the chip is not found, hold BOOT, tap RESET (or plug in while holding BOOT), then click Connect and flash again.</p>
+        <p>Flashing writes only the four regions below. Nothing outside those regions is erased, so the LittleFS partition that holds the Heltec images is left untouched. The first flash after a partition-table change still needs all four files.</p>
+        <label for="esp-baud">Baud rate
+          <select id="esp-baud">
+            <option value="460800" selected>460800</option>
+            <option value="115200">115200 (fallback)</option>
+          </select>
+        </label>
+        <div class="row">
+          <button type="button" id="btn-flash-esp" disabled>Connect and flash</button>
+        </div>
+      </div>
+      <progress id="flash-progress" max="1" value="0" aria-label="Flash progress"></progress>
+      <div id="flash-log" class="log" role="log" aria-live="polite" aria-relevant="additions" aria-label="Flash log"></div>
+    </section>
+
+    <section aria-labelledby="h-setup">
+      <h2 id="h-setup"><span class="step">5</span> Post-flash setup</h2>
+      <div id="setup-rak" hidden>
+        <p>Serial CLI at 115200 8N1. Commands are sent with a carriage return. Radio settings apply after a reboot.</p>
+        <div class="row">
+          <button type="button" id="btn-setup-connect" class="secondary">Connect for setup</button>
+        </div>
+        <form id="setup-form" autocomplete="off">
+          <label for="node-name">Node name
+            <input id="node-name" name="node-name" type="text" maxlength="31" autocomplete="off" spellcheck="false">
+          </label>
+          <label for="radio-preset">Radio preset
+            <select id="radio-preset">
+              <option value="us-ca" selected>US/Canada (910.525 MHz, 62.5 kHz, SF7, CR5)</option>
+              <option value="custom">Custom</option>
+            </select>
+          </label>
+          <fieldset id="custom-radio" hidden>
+            <legend>Custom radio</legend>
+            <div class="fields">
+              <label for="freq">Frequency (MHz)
+                <input id="freq" name="freq" type="text" inputmode="decimal" value="910.525" autocomplete="off">
+              </label>
+              <label for="bw">Bandwidth (kHz)
+                <select id="bw"></select>
+              </label>
+              <label for="sf">Spreading factor
+                <select id="sf"></select>
+              </label>
+              <label for="cr">Coding rate
+                <select id="cr"></select>
+              </label>
+            </div>
+          </fieldset>
+          <label for="admin-pw">Admin password
+            <input id="admin-pw" name="admin-pw" type="password" autocomplete="off" spellcheck="false">
+          </label>
+          <div class="row">
+            <button type="button" id="pw-toggle" class="secondary" aria-pressed="false">Show password</button>
+          </div>
+          <p id="pw-warn" class="warn-text" hidden>Fewer than 8 characters. The password is still sent if you apply settings. It is not stored and the log shows password ********.</p>
+          <label for="path-hash">Path hash mode
+            <select id="path-hash">
+              <option value="0">0 — 1-byte advert hash</option>
+              <option value="1" selected>1 — 2-byte advert hash</option>
+              <option value="2">2 — 3-byte advert hash</option>
+            </select>
+          </label>
+          <label for="multi-acks">Multi-acks
+            <select id="multi-acks">
+              <option value="1" selected>1 — on</option>
+              <option value="0">0 — off</option>
+            </select>
+          </label>
+          <label for="ota-url">OTA manifest URL (https only, optional)
+            <input id="ota-url" name="ota-url" type="url" inputmode="url" autocomplete="off" spellcheck="false">
+          </label>
+          <label for="ota-pubkey">OTA public key (64 hex, optional)
+            <input id="ota-pubkey" name="ota-pubkey" type="text" autocomplete="off" spellcheck="false" maxlength="64">
+          </label>
+          <label class="check" for="reboot">
+            <input id="reboot" name="reboot" type="checkbox" checked>
+            Reboot after applying (radio settings apply after a reboot)
+          </label>
+          <ul id="setup-errors" class="error" role="alert"></ul>
+          <div class="row">
+            <button type="button" id="btn-apply">Apply settings</button>
+            <button type="button" id="btn-self-test" class="secondary">Run modem self-test</button>
+            <button type="button" id="btn-versions" class="secondary">Read versions</button>
+          </div>
+        </form>
+        <div id="setup-log" class="log" role="log" aria-live="polite" aria-relevant="additions" aria-label="Setup log"></div>
+      </div>
+      <div id="setup-tsim" hidden>
+        <p>T-SIM is configured by the dashboard Worker; see docs.</p>
+      </div>
+    </section>
+  </main>
+  <footer class="site-footer">
+    <p id="build-info"></p>
+    <ul>
+      <li><a href="https://github.com/just-stuff-tm/MeshCore-LTE-Repeater">Repository</a></li>
+      <li><a href="https://github.com/just-stuff-tm/MeshCore-LTE-Repeater/tree/web-flasher/docs">Docs</a></li>
+      <li><a href="README.md#signed-ota">Signed OTA</a></li>
+    </ul>
+  </footer>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
